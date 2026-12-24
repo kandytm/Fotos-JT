@@ -1,6 +1,6 @@
 {
- "name": "Álbum compartido",
- "short_name": "Álbum",
+ "name": "Nuestras Fotos",
+ "short_name": "Nuestras Fotos",
  "lang": "es",
  "start_url": "./",
  "scope": "./",
