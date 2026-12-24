@@ -50,6 +50,8 @@ header>img{display:none;width:42px;height:42px}
 .busca{flex:1;max-width:640px;min-width:0;display:flex;align-items:center;gap:10px;background:var(--c);border:1px solid var(--l);border-radius:14px;padding:0 16px;color:var(--s);box-shadow:var(--sm)}
 #buscar{flex:1;min-width:0;border:0;background:none;padding:13px 0;color:var(--t);outline:0}
 .busca:focus-within{border-color:var(--a)}
+#salir{display:flex;align-items:center;gap:8px}
+button.peligro{color:#d92d20}
 #subir{margin-left:auto;display:flex;align-items:center;gap:8px;white-space:nowrap}
 #barra{position:fixed;top:0;left:0;right:0;height:76px;background:var(--c);box-shadow:var(--sm);display:flex;align-items:center;gap:4px;padding:0 16px;z-index:4;overflow-x:auto;white-space:nowrap}
 #barra span{margin-right:auto;font-weight:700}
@@ -106,7 +108,8 @@ dialog input{width:100%;padding:12px;border:1px solid var(--l);border-radius:12p
   header{left:0;padding:0 10px;gap:8px}
   header>img{display:block}
   .busca{padding:0 10px}.busca svg{display:none}
-  #subir{padding:11px 12px}#subir span{display:none}
+  #subir{padding:11px 12px}#subir span,#salir span{display:none}
+  #salir{padding:10px 8px}
   main{margin-left:0;padding-left:10px;padding-right:10px}
   .foto{height:124px;border-radius:8px}
   .tarjetas{grid-template-columns:repeat(2,1fr);gap:10px}
@@ -141,6 +144,7 @@ dialog input{width:100%;padding:12px;border:1px solid var(--l);border-radius:12p
     <img data-logo alt="Logo JT">
     <label class="busca"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></svg><input id="buscar" type="search" placeholder="Busca personas, lugares, álbumes o fechas"></label>
     <button id="subir" class="pri" aria-label="Subir fotos"><svg viewBox="0 0 24 24"><path d="M12 16V5M7 10l5-5 5 5M5 19h14"/></svg><span>Subir fotos</span></button>
+    <button id="salir" aria-label="Salir" title="Salir"><svg viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 012 2v12a2 2 0 01-2 2h-3M10 8l-4 4 4 4M6 12h10"/></svg><span>Salir</span></button>
     <input id="archivos" type="file" accept="image/*" multiple hidden>
   </header>
   <div id="barra" hidden></div>
@@ -206,7 +210,9 @@ function leer(k) { try { return localStorage.getItem(k) || ''; } catch (e) { ret
 
 /* ---------- datos ---------- */
 function recargar() {
+  var mio = codigo;
   return servidor('listar').then(function (r) {
+    if (mio !== codigo) return;
     var igual = JSON.stringify(r) === JSON.stringify(datos);
     datos = r;
     guardarLocal('lista', { codigo: codigo, datos: r });
@@ -272,7 +278,7 @@ function enBase(modo, fn) {
 }
 function leerLocal(k) { return enBase('readonly', function (a) { return a.get(k); }); }
 function guardarLocal(k, v) { return enBase('readwrite', function (a) { a.put(v, k); }); }
-function borrarLocal() { return enBase('readwrite', function (a) { a.clear(); }); }
+function borrarLocal(k) { return enBase('readwrite', function (a) { if (k) a.delete(k); else a.clear(); }); }
 
 var enCurso = new Set(), activas = 0;
 function mostrarMinis() {
@@ -475,14 +481,34 @@ function pintarBarra() {
   if (!n) return;
   var ids = [...seleccion];
   var cosas = [boton('✕', function () { seleccion.clear(); pintar(); }), el('span', { textContent: n + ' seleccionadas' }), boton('Seleccionar todo', seleccionarTodo)];
-  if (vista.tipo === 'papelera') cosas.push(boton('Restaurar', function () { accion(servidor('marcar', ids, 'papelera', false)); }));
-  else {
+  var mias = ids.filter(function (i) { var f = foto(i); return f && f.mia; });
+  var ajenas = ids.length - mias.length;
+  var avisarAjenas = function () { if (ajenas) avisar(ajenas + ' no se tocaron: las subió otra persona'); };
+  var borrar = boton('Eliminar definitivamente', function () {
+    confirmar('¿Eliminar definitivamente ' + ids.length + ' foto(s)? Saldrán de todos los álbumes y pasarán a la papelera de Drive.').then(function (si) {
+      if (!si) return;
+      avisar('Eliminando…', true);
+      accion(servidor('borrarDefinitivo', ids).then(function () {
+        ids.forEach(function (i) { delete minis[i]; borrarLocal('m:' + i); });
+        avisar('Eliminadas. Para liberar espacio, vacía la papelera de Drive.');
+      }));
+    });
+  }, 'peligro');
+  if (vista.tipo === 'papelera') {
+    if (mias.length) cosas.push(boton('Restaurar', function () { accion(servidor('marcar', mias, 'papelera', false)).then(avisarAjenas); }));
+    if (datos.admin) cosas.push(borrar);
+  } else {
     cosas.push(boton('Agregar a álbum', function () { elegirAlbum(ids); }));
-    if (vista.tipo === 'album') cosas.push(boton(enRespaldo() ? 'Restaurar a Fotos' : 'Quitar', function () { accion(servidor('quitarDeAlbum', vista.id, ids)); }));
+    var album = vista.tipo === 'album' && datos.albumes.find(function (a) { return a.id === vista.id; });
+    var quitables = album && album.gestionar ? ids : mias;
+    if (album && (quitables.length || enRespaldo())) cosas.push(boton(enRespaldo() ? 'Restaurar a Fotos' : 'Quitar', function () {
+      accion(servidor('quitarDeAlbum', vista.id, enRespaldo() ? ids : quitables)).then(function () { if (quitables.length < ids.length && !enRespaldo()) avisarAjenas(); });
+    }));
+    if (enRespaldo() && datos.admin) cosas.push(borrar);
     cosas.push(boton('Girar', function () { avisar('Girando…', true); girarFotos(ids).then(function () { avisar('Listo'); }).catch(fallo); }));
     cosas.push(boton('Favorito', function () { accion(servidor('marcar', ids, 'favorita', true)); }));
     cosas.push(boton('Descargar', function () { descargar(ids); }));
-    cosas.push(boton('Papelera', function () { accion(servidor('marcar', ids, 'papelera', true)); }));
+    if (mias.length && !enRespaldo()) cosas.push(boton('Papelera', function () { accion(servidor('marcar', mias, 'papelera', true)).then(avisarAjenas); }));
   }
   barra.replaceChildren(...cosas);
 }
@@ -591,7 +617,7 @@ function mostrar() {
     boton('← Volver', cerrar), fav,
     boton('Info', function () { $('info').hidden = !$('info').hidden; }), bajar,
     boton('↻ Girar', function () { avisar('Girando…', true); girarFotos([id]).then(function () { avisar('Listo'); if (!$('visor').hidden && lista[pos] === id) mostrar(); }).catch(fallo); }),
-    boton(f.papelera ? 'Restaurar' : 'Papelera', function () {
+    !f.mia ? '' : boton(f.papelera ? 'Restaurar' : 'Papelera', function () {
       $('visor').hidden = true;
       accion(servidor('marcar', [id], 'papelera', !f.papelera));
     }));
@@ -717,9 +743,22 @@ async function subirCompartidas() {
   if (archivos.length) await subirArchivos(archivos);
 }
 
+$('salir').onclick = function () {
+  confirmar('¿Salir de la app? Para volver tendrás que ingresar tu código.').then(async function (si) {
+    if (!si) return;
+    codigo = ''; guardar('codigo', '');
+    await borrarLocal(); // no queda ninguna copia de las fotos en este equipo
+    datos = null; minis = {}; cola.clear(); seleccion.clear(); vista = { tipo: 'fotos' };
+    $('contenido').replaceChildren(); $('titulo').replaceChildren(); $('buscar').value = '';
+    $('barra').hidden = true; document.body.classList.remove('eligiendo');
+    $('codigo').value = ''; $('error').textContent = '';
+    $('app').hidden = true; $('entrada').hidden = false;
+  });
+};
 $('buscar').oninput = function () { seleccion.clear(); pintar(); };
 $('codigo').value = leer('codigo');
 function mostrarApp() {
+  if (!codigo) return;
   guardar('codigo', codigo);
   if (!$('app').hidden) return;
     $('entrada').hidden = true; $('app').hidden = false;
