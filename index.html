@@ -238,12 +238,15 @@ function diaDe(f) { return new Date(f.fecha).toLocaleDateString('es-CL', { weekd
 function sinTildes(t) { return t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
 
 function enRespaldo() { return vista.tipo === 'album' && vista.id === 'eliminadas'; }
+// Fotos de un álbum marcado como "solo al abrirlo"
+function soloEnAlbum(id) { return datos.albumes.some(function (a) { return a.inicio === false && a.fotos.includes(id); }); }
 function visibles() {
   var q = sinTildes($('buscar').value.trim());
   if (vista.tipo === 'duplicados' && !q) return [].concat.apply([], gruposVivos());
   return datos.fotos.filter(function (f) {
     if (f.papelera !== (vista.tipo === 'papelera')) return false;
     if (f.eliminada && vista.tipo !== 'papelera' && !enRespaldo()) return false;
+    if ((q || ['album', 'favoritos', 'papelera'].indexOf(vista.tipo) < 0) && soloEnAlbum(f.id)) return false;
     if (q) {
       var albs = datos.albumes.filter(function (a) { return a.fotos.includes(f.id); }).map(function (a) { return a.nombre; });
       var texto = [f.subio, f.lugar, f.nombre, diaDe(f)].concat(albs, f.personas.map(nombreDe)).join(' ');
@@ -393,7 +396,8 @@ function pintar() {
   cont.replaceChildren(); tit.replaceChildren();
   var vivas = datos.fotos.filter(function (f) { return !f.papelera && !f.eliminada; });
   var sinPapelera = datos.fotos.filter(function (f) { return !f.papelera; });
-  var con = function (fn) { return vivas.filter(fn); };
+  var enInicio = vivas.filter(function (f) { return !soloEnAlbum(f.id); });
+  var con = function (fn) { return enInicio.filter(fn); };
   $('resumen').replaceChildren(el('b', { textContent: datos.yo || '' }),
     el('div', { textContent: cuantas(vivas.length, 'foto', 'fotos') + ' · ' + cuantas(datos.albumes.length, 'álbum', 'álbumes') }));
 
@@ -407,7 +411,7 @@ function pintar() {
   } else if (!buscando && vista.tipo === 'albumes') {
     tit.append(encabezado('Álbumes', cuantas(datos.albumes.length, 'álbum', 'álbumes')));
     tit.append(boton('+ Crear álbum', function () {
-      formularioAlbum().then(function (a) { if (a) accion(servidor('crearAlbum', a.nombre, [], a.alcance, a.nombres)); });
+      formularioAlbum().then(function (a) { if (a) accion(servidor('crearAlbum', a.nombre, [], a.alcance, a.nombres, a.inicio)); });
     }, 'pri'));
     cont.append(el('div', { className: 'tarjetas' }, datos.albumes.map(function (a) {
       return tarjeta(a.nombre, sinPapelera.filter(function (f) { return a.fotos.includes(f.id); }), function () { ir('album', a.id); });
@@ -420,7 +424,7 @@ function pintar() {
       return fs.length ? tarjeta(p.nombre || 'Sin nombre', fs, function () { ir('persona', p.id); }, true) : null;
     }).filter(Boolean));
     [['Lugares', 'lugar'], ['Subidas por', 'subio']].forEach(function (g) {
-      var valores = [...new Set(vivas.map(function (f) { return f[g[1]]; }).filter(Boolean))].sort();
+      var valores = [...new Set(enInicio.map(function (f) { return f[g[1]]; }).filter(Boolean))].sort();
       seccion(cont, g[0], valores.map(function (v) { return tarjeta(v, con(function (f) { return f[g[1]] === v; }), function () { ir(g[1], v); }); }));
     });
     if (!cont.children.length) cont.append(vacio('Nada que explorar todavía', 'Aquí aparecerán personas y lugares cuando subas fotos.', true));
@@ -433,7 +437,7 @@ function pintar() {
     var total = visibles().length;
     tit.append(encabezado(t, cuantas(total, 'foto', 'fotos')));
     if (!buscando && album && album.gestionar) tit.append(boton('Compartir', function () {
-      formularioAlbum(album).then(function (a) { if (a) accion(servidor('compartirAlbum', album.id, a.alcance, a.nombres)); });
+      formularioAlbum(album).then(function (a) { if (a) accion(servidor('compartirAlbum', album.id, a.alcance, a.nombres, a.inicio)); });
     }));
     if (!buscando && album && album.gestionar) tit.append(boton('Eliminar álbum', function () {
       confirmar('¿Eliminar el álbum? Sus fotos quedan respaldadas para el administrador.').then(function (si) {
@@ -568,12 +572,14 @@ function formularioAlbum(actual) {
         onchange: function () { lista.hidden = o[0] !== 'personas'; } }), o[1]]);
     });
     lista.hidden = marcado !== 'personas';
+    var inicio = el('input', { type: 'checkbox', checked: !actual || actual.inicio !== false });
     var resultado = null;
     var d = dialogo([el('p', { textContent: actual ? '¿Quién puede ver "' + actual.nombre + '"?' : 'Nuevo álbum' })]
       .concat(actual ? [] : [nombre], el('div', { className: 'opciones' }, radios), lista,
+        el('div', { className: 'opciones' }, [el('label', {}, [inicio, 'Mostrar sus fotos en la página inicial'])]),
         boton('Guardar', function () {
           if (!actual && !nombre.value.trim()) return nombre.focus();
-          resultado = { nombre: nombre.value.trim(), alcance: d.querySelector('input[name=alcance]:checked').value,
+          resultado = { inicio: inicio.checked, nombre: nombre.value.trim(), alcance: d.querySelector('input[name=alcance]:checked').value,
             nombres: [...lista.querySelectorAll('input:checked')].map(function (i) { return i.value; }) };
           d.close();
         }, 'pri'),
@@ -586,7 +592,7 @@ function elegirAlbum(ids) {
     datos.albumes.filter(function (a) { return a.id !== 'eliminadas'; }).map(function (a) { return boton(a.nombre, function () { d.close(); accion(servidor('agregarAAlbum', a.id, ids)); }); }),
     boton('+ Álbum nuevo', function () {
       d.close();
-      formularioAlbum().then(function (a) { if (a) accion(servidor('crearAlbum', a.nombre, ids, a.alcance, a.nombres)); });
+      formularioAlbum().then(function (a) { if (a) accion(servidor('crearAlbum', a.nombre, ids, a.alcance, a.nombres, a.inicio)); });
     }),
     boton('Cancelar', function () { d.close(); })));
 }
