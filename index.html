@@ -104,6 +104,8 @@ dialog button{display:block;width:100%;text-align:left}
 dialog .comparar{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px;max-width:440px}
 dialog figure{margin:0;display:grid;gap:4px;align-content:start;min-width:0;overflow-wrap:anywhere;font-size:13px}
 dialog figure img{width:100%;aspect-ratio:1;object-fit:contain;background:var(--f);border-radius:12px}
+dialog small{display:block;opacity:.7;margin-top:8px}
+dialog input[type=date]{margin-top:4px}
 dialog .opciones{display:grid;gap:8px;margin:10px 0;font-size:14px}
 dialog .opciones label{display:flex;gap:10px;align-items:center}
 dialog .personas{max-height:30vh;overflow:auto;padding-left:26px}
@@ -523,6 +525,7 @@ function pintarBarra() {
     if (datos.admin) cosas.push(borrar);
   } else {
     cosas.push(boton('Agregar a álbum', function () { elegirAlbum(ids); }));
+    if (mias.length && !enRespaldo()) cosas.push(boton('Editar', function () { editarFotos(mias); }));
     var album = vista.tipo === 'album' && datos.albumes.find(function (a) { return a.id === vista.id; });
     var quitables = album && album.gestionar ? ids : mias;
     if (album && (quitables.length || enRespaldo())) cosas.push(boton(enRespaldo() ? 'Restaurar a Fotos' : 'Quitar', function () {
@@ -585,6 +588,52 @@ function formularioAlbum(actual) {
         }, 'pri'),
         boton('Cancelar', function () { d.close(); })));
     d.addEventListener('close', function () { ok(resultado); });
+  });
+}
+// Cambia nombre, fecha y/o lugar (fecha y lugar son iguales para todas las elegidas). Con varias: "Nombre", "Nombre 2", "Nombre 3"... de la más antigua a la más nueva
+function editarFotos(ids) {
+  var fotos = ids.map(foto).filter(function (f) { return f && f.mia; })
+    .sort(function (a, b) { return a.fecha.localeCompare(b.fecha); });
+  if (!fotos.length) return;
+  var una = fotos.length === 1;
+  var dosCifras = function (n) { return (n < 10 ? '0' : '') + n; };
+  var dia = function (f) { var d = new Date(f.fecha); return d.getFullYear() + '-' + dosCifras(d.getMonth() + 1) + '-' + dosCifras(d.getDate()); };
+  var antes = una ? fotos[0].nombre.replace(/\.\w+$/, '') : '';
+  var nombre = el('input', { value: antes, maxLength: 50, placeholder: 'Nombre' });
+  var fecha = el('input', { type: 'date', value: una ? dia(fotos[0]) : '' });
+  var sitio = una ? fotos[0].lugar || '' : '';
+  var lugar = el('input', { value: sitio, maxLength: 60, placeholder: 'Ciudad, lugar' });
+  lugar.setAttribute('list', 'lugares');
+  var conocidos = el('datalist', { id: 'lugares' }, [...new Set(datos.fotos.map(function (f) { return f.lugar; }).filter(Boolean))]
+    .sort().map(function (v) { return el('option', { value: v }); }));
+  var guardar = false;
+  var d = dialogo([el('p', { textContent: una ? 'Editar foto' : 'Editar ' + fotos.length + ' fotos' }),
+    el('small', { textContent: una ? 'Nombre' : 'Nombre (las demás quedan con 2, 3, 4…)' }), nombre,
+    el('small', { textContent: una ? 'Fecha' : 'Fecha para todas (vacía: cada una mantiene la suya)' }), fecha,
+    el('small', { textContent: una ? 'Lugar' : 'Lugar para todas (vacío: cada una mantiene el suyo)' }), lugar, conocidos,
+    boton('Guardar', function () { guardar = true; d.close(); }, 'pri'),
+    boton('Cancelar', function () { d.close(); })]);
+  d.addEventListener('close', function () {
+    if (!guardar) return;
+    var base = nombre.value.trim();
+    if (base === antes) base = '';
+    var nueva = fecha.value && !(una && fecha.value === dia(fotos[0])) ? fecha.value.split('-').map(Number) : null;
+    var donde = lugar.value.trim();
+    if (donde === sitio) donde = '';
+    if (!base && !nueva && !donde) return;
+    var cambios = fotos.map(function (f, n) {
+      var c = { id: f.id };
+      if (base) c.nombre = base + (n ? ' ' + (n + 1) : '');
+      if (donde) c.lugar = donde;
+      if (nueva) { // cambia el día y conserva la hora
+        var t = new Date(f.fecha); t.setFullYear(nueva[0], nueva[1] - 1, nueva[2]); c.fecha = t.getTime();
+      }
+      return c;
+    });
+    avisar('Guardando…', true);
+    accion(servidor('editar', cambios).then(function () { avisar('Listo'); })).then(function () {
+      if (!$('visor').hidden) mostrar();
+    });
   });
 }
 function elegirAlbum(ids) {
@@ -685,6 +734,7 @@ function mostrar() {
   $('acciones').replaceChildren(
     boton('← Volver', cerrar), fav,
     boton('Info', function () { $('info').hidden = !$('info').hidden; }), bajar,
+    f.mia && !f.papelera ? boton('Editar', function () { editarFotos([id]); }) : '',
     f.video ? '' : boton('↻ Girar', function () { avisar('Girando…', true); girarFotos([id]).then(function () { avisar('Listo'); if (!$('visor').hidden && lista[pos] === id) mostrar(); }).catch(fallo); }),
     !f.mia ? '' : boton(f.papelera ? 'Restaurar' : 'Papelera', function () {
       soltarVideo(); $('visor').hidden = true;
