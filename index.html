@@ -65,6 +65,7 @@ h2{font-size:14px;font-weight:700;margin:26px 2px 10px}
 .fila{display:flex;flex-wrap:wrap;gap:6px}
 .fila::after{content:"";flex-grow:999999}
 .foto{user-select:none;-webkit-user-select:none;position:relative;height:210px;background:var(--h);overflow:hidden;cursor:pointer;border-radius:12px}
+.foto .play{position:absolute;right:8px;bottom:8px;z-index:1;width:28px;height:28px;border-radius:50%;background:#000a;color:#fff;display:grid;place-items:center;font-size:12px;pointer-events:none}
 .foto img{width:100%;height:100%;object-fit:cover;transition:transform .18s}
 .foto:hover img{transform:scale(1.03)}
 .foto .chk{position:absolute;top:8px;left:8px;width:26px;height:26px;border-radius:50%;border:2px solid #fff;background:#0006;color:#fff;padding:0;font-size:13px;line-height:20px;opacity:0}
@@ -87,7 +88,8 @@ h2{font-size:14px;font-weight:700;margin:26px 2px 10px}
 #visor .acc button:first-child{margin-right:auto}
 #visor button:hover{background:#ffffff22}
 #lienzo{flex:1;min-height:0;display:grid;grid-template:100% / 100%;place-items:center;position:relative}
-#grande{max-width:100%;max-height:100%;object-fit:contain}
+#grande,#pelicula{max-width:100%;max-height:100%;object-fit:contain}
+#lienzo [hidden]{display:none}
 .flecha{position:absolute;top:45%;font-size:28px;background:#0008!important;border-radius:50%!important}
 #ant{left:12px}#sig{right:12px}
 #info{padding:14px 22px;font-size:14px;line-height:1.8;max-height:30vh;overflow:auto;background:#12141c}
@@ -145,7 +147,7 @@ dialog input{width:100%;padding:12px;border:1px solid var(--l);border-radius:12p
     <label class="busca"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></svg><input id="buscar" type="search" placeholder="Busca personas, lugares, álbumes o fechas"></label>
     <button id="subir" class="pri" aria-label="Subir fotos"><svg viewBox="0 0 24 24"><path d="M12 16V5M7 10l5-5 5 5M5 19h14"/></svg><span>Subir fotos</span></button>
     <button id="salir" aria-label="Salir" title="Salir"><svg viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 012 2v12a2 2 0 01-2 2h-3M10 8l-4 4 4 4M6 12h10"/></svg><span>Salir</span></button>
-    <input id="archivos" type="file" accept="image/*" multiple hidden>
+    <input id="archivos" type="file" accept="image/*,video/*" multiple hidden>
   </header>
   <div id="barra" hidden></div>
   <main><div id="titulo"></div><div id="contenido"></div></main>
@@ -153,7 +155,7 @@ dialog input{width:100%;padding:12px;border:1px solid var(--l);border-radius:12p
 
 <div id="visor" hidden>
   <div class="acc" id="acciones"></div>
-  <div id="lienzo"><img id="grande" alt=""><button class="flecha" id="ant" aria-label="Anterior">‹</button><button class="flecha" id="sig" aria-label="Siguiente">›</button></div>
+  <div id="lienzo"><img id="grande" alt=""><video id="pelicula" controls playsinline hidden></video><button class="flecha" id="ant" aria-label="Anterior">‹</button><button class="flecha" id="sig" aria-label="Siguiente">›</button></div>
   <div id="info" hidden></div>
 </div>
 <div id="aviso" hidden></div>
@@ -458,6 +460,7 @@ function celda(f) {
     }
     marcarCeldas();
   };
+  if (f.video) d.append(el('span', { className: 'play', textContent: '▶' }));
   d.append(imagen(f), el('button', { className: 'chk', textContent: '✓', ariaLabel: 'Seleccionar', onclick: function (e) { e.stopPropagation(); alternar(e); } }));
   d.onclick = function (e) { if (seleccion.size || e.shiftKey) { if (!seleccion.size) ancla = f.id; alternar(e); } else abrir(f.id); };
   return d;
@@ -505,7 +508,8 @@ function pintarBarra() {
       accion(servidor('quitarDeAlbum', vista.id, enRespaldo() ? ids : quitables)).then(function () { if (quitables.length < ids.length && !enRespaldo()) avisarAjenas(); });
     }));
     if (enRespaldo() && datos.admin) cosas.push(borrar);
-    cosas.push(boton('Girar', function () { avisar('Girando…', true); girarFotos(ids).then(function () { avisar('Listo'); }).catch(fallo); }));
+    var fijas = ids.filter(function (i) { var f = foto(i); return f && !f.video; });
+    if (fijas.length) cosas.push(boton('Girar', function () { avisar('Girando…', true); girarFotos(fijas).then(function () { avisar('Listo'); }).catch(fallo); }));
     cosas.push(boton('Favorito', function () { accion(servidor('marcar', ids, 'favorita', true)); }));
     cosas.push(boton('Descargar', function () { descargar(ids); }));
     if (mias.length && !enRespaldo()) cosas.push(boton('Papelera', function () { accion(servidor('marcar', mias, 'papelera', true)).then(avisarAjenas); }));
@@ -585,7 +589,9 @@ async function descargar(ids) {
     avisar('Descargando ' + (i + 1) + ' de ' + ids.length + '…', true);
     try {
       var f = foto(ids[i]), url = await girada(await servidor('verFoto', f.id), f.giro);
-      el('a', { href: url, download: f.giro ? f.nombre.replace(/\.\w+$/, '') + '.jpg' : f.nombre }).click();
+      var local = URL.createObjectURL(await (await fetch(url)).blob()); // los videos son muy grandes para un enlace data:
+      el('a', { href: local, download: f.giro ? f.nombre.replace(/\.\w+$/, '') + '.jpg' : f.nombre }).click();
+      setTimeout(URL.revokeObjectURL, 60000, local);
     }
     catch (e) { return fallo(e); }
   }
@@ -595,12 +601,22 @@ async function descargar(ids) {
 /* ---------- visor ---------- */
 var lista = [], pos = 0;
 function abrir(id) { lista = visibles().map(function (f) { return f.id; }); pos = lista.indexOf(id); $('visor').hidden = false; mostrar(); }
-function cerrar() { $('visor').hidden = true; pintar(); }
+var urlVideo = '';
+function soltarVideo() {
+  var v = $('pelicula');
+  v.pause(); v.removeAttribute('src'); v.removeAttribute('poster'); v.load(); v.hidden = true;
+  if (urlVideo) URL.revokeObjectURL(urlVideo);
+  urlVideo = '';
+}
+function cerrar() { soltarVideo(); $('visor').hidden = true; pintar(); }
 function mover(p) { if (pos + p >= 0 && pos + p < lista.length) { pos += p; mostrar(); } }
 function mostrar() {
   var f = foto(lista[pos]), id = f.id;
   $('grande').src = '';
-  girada(minis[id], f.giro).then(function (u) { if (lista[pos] === id && !$('grande').src.startsWith('data:')) $('grande').src = u; }).catch(function () {});
+  soltarVideo();
+  $('grande').hidden = !!f.video; $('pelicula').hidden = !f.video;
+  if (f.video) { if (minis[id]) $('pelicula').poster = minis[id]; }
+  else girada(minis[id], f.giro).then(function (u) { if (lista[pos] === id && !$('grande').src.startsWith('data:')) $('grande').src = u; }).catch(function () {});
   $('ant').hidden = pos === 0; $('sig').hidden = pos === lista.length - 1;
   var albs = datos.albumes.filter(function (a) { return a.fotos.includes(id); }).map(function (a) { return a.nombre; });
   $('info').replaceChildren(...[
@@ -616,18 +632,25 @@ function mostrar() {
   $('acciones').replaceChildren(
     boton('← Volver', cerrar), fav,
     boton('Info', function () { $('info').hidden = !$('info').hidden; }), bajar,
-    boton('↻ Girar', function () { avisar('Girando…', true); girarFotos([id]).then(function () { avisar('Listo'); if (!$('visor').hidden && lista[pos] === id) mostrar(); }).catch(fallo); }),
+    f.video ? '' : boton('↻ Girar', function () { avisar('Girando…', true); girarFotos([id]).then(function () { avisar('Listo'); if (!$('visor').hidden && lista[pos] === id) mostrar(); }).catch(fallo); }),
     !f.mia ? '' : boton(f.papelera ? 'Restaurar' : 'Papelera', function () {
-      $('visor').hidden = true;
+      soltarVideo(); $('visor').hidden = true;
       accion(servidor('marcar', [id], 'papelera', !f.papelera));
     }));
-  servidor('verFoto', id).then(function (url) { return girada(url, f.giro); }).then(function (url) { if (lista[pos] === id) $('grande').src = url; }).catch(fallo);
+  if (f.video) {
+    avisar('Cargando video…', true);
+    servidor('verFoto', id).then(function (url) { return fetch(url); }).then(function (r) { return r.blob(); }).then(function (b) {
+      if (lista[pos] !== id || $('visor').hidden || urlVideo) return;
+      urlVideo = URL.createObjectURL(b); $('pelicula').src = urlVideo; avisar('Listo');
+    }).catch(fallo);
+  } else servidor('verFoto', id).then(function (url) { return girada(url, f.giro); }).then(function (url) { if (lista[pos] === id) $('grande').src = url; }).catch(fallo);
 }
 $('ant').onclick = function () { mover(-1); };
 $('sig').onclick = function () { mover(1); };
 var x0 = null;
-$('lienzo').ontouchstart = function (e) { x0 = e.touches[0].clientX; };
+$('lienzo').ontouchstart = function (e) { x0 = e.target.tagName === 'VIDEO' ? null : e.touches[0].clientX; }; // no interferir con los controles
 $('lienzo').ontouchend = function (e) {
+  if (x0 === null) return;
   var dx = e.changedTouches[0].clientX - x0;
   if (Math.abs(dx) > 60) mover(dx > 0 ? -1 : 1);
 };
@@ -671,6 +694,30 @@ function abrirImagen(archivo) {
     i.src = url;
   });
 }
+// Miniatura a partir de un cuadro del video; si el navegador no puede leerlo, una genérica
+function cuadroVideo(archivo) {
+  return new Promise(function (ok) {
+    var url = URL.createObjectURL(archivo), v = el('video', { muted: true, playsInline: true, preload: 'auto' }), hecho = false;
+    var fin = function (leido) {
+      if (hecho) return; hecho = true;
+      var an = leido && v.videoWidth || 640, al = leido && v.videoHeight || 480, c;
+      if (leido && v.videoWidth) { v.width = an; v.height = al; c = lienzo(v, 400); }
+      else {
+        c = el('canvas', { width: 400, height: 300 });
+        var x = c.getContext('2d'); x.fillStyle = '#2b2f3a'; x.fillRect(0, 0, 400, 300);
+        x.fillStyle = '#fff'; x.font = '64px sans-serif'; x.textAlign = 'center'; x.fillText('▶', 200, 172);
+        an = 400; al = 300;
+      }
+      v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url);
+      ok({ ancho: an, alto: al, miniatura: c.toDataURL('image/jpeg', 0.7).split(',')[1] });
+    };
+    v.onloadeddata = function () { v.currentTime = Math.min(1, (v.duration || 0) / 2); };
+    v.onseeked = function () { fin(true); };
+    v.onerror = function () { fin(false); };
+    setTimeout(fin, 8000, false);
+    v.src = url; v.load();
+  });
+}
 function base64(archivo) {
   return new Promise(function (ok, mal) {
     var r = new FileReader();
@@ -683,6 +730,7 @@ function base64(archivo) {
 async function analizar(a) {
   var d = { nombre: a.name, tipo: a.type, fecha: a.lastModified, lat: null, lon: null,
             ancho: 1, alto: 1, miniatura: '', rostros: [], base64: await base64(a) };
+  if (/^video\//.test(a.type)) return Object.assign(d, await cuadroVideo(a));
   try {
     if (!window.exifr) await cargarScript(CDN_EXIF);
     var x = await exifr.parse(a, { gps: true });
@@ -719,7 +767,8 @@ async function subirArchivos(archivos) {
     var a = archivos[i];
     avisar('Subiendo ' + (i + 1) + ' de ' + archivos.length + '…', true);
     try {
-      if (a.size > 20 * 1024 * 1024) throw new Error('supera 20 MB');
+      var mb = /^video\//.test(a.type) ? 30 : 20;
+      if (a.size > mb * 1024 * 1024) throw new Error('supera ' + mb + ' MB');
       var d = await analizar(a);
       d.album = album;
       await servidor('subirFoto', d);
