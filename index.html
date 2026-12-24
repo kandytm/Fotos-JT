@@ -101,6 +101,9 @@ h2{font-size:14px;font-weight:700;margin:26px 2px 10px}
 dialog{border:1px solid var(--l);border-radius:22px;background:var(--c);color:var(--t);padding:22px;min-width:300px}
 dialog::backdrop{background:#0a0b1299;backdrop-filter:blur(3px)}
 dialog button{display:block;width:100%;text-align:left}
+dialog .comparar{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px;max-width:440px}
+dialog figure{margin:0;display:grid;gap:4px;align-content:start;min-width:0;overflow-wrap:anywhere;font-size:13px}
+dialog figure img{width:100%;aspect-ratio:1;object-fit:contain;background:var(--f);border-radius:12px}
 dialog .opciones{display:grid;gap:8px;margin:10px 0;font-size:14px}
 dialog .opciones label{display:flex;gap:10px;align-items:center}
 dialog .personas{max-height:30vh;overflow:auto;padding-left:26px}
@@ -237,6 +240,7 @@ function sinTildes(t) { return t.toLowerCase().normalize('NFD').replace(/[\u0300
 function enRespaldo() { return vista.tipo === 'album' && vista.id === 'eliminadas'; }
 function visibles() {
   var q = sinTildes($('buscar').value.trim());
+  if (vista.tipo === 'duplicados' && !q) return [].concat.apply([], gruposVivos());
   return datos.fotos.filter(function (f) {
     if (f.papelera !== (vista.tipo === 'papelera')) return false;
     if (f.eliminada && vista.tipo !== 'papelera' && !enRespaldo()) return false;
@@ -393,7 +397,14 @@ function pintar() {
   $('resumen').replaceChildren(el('b', { textContent: datos.yo || '' }),
     el('div', { textContent: cuantas(vivas.length, 'foto', 'fotos') + ' · ' + cuantas(datos.albumes.length, 'álbum', 'álbumes') }));
 
-  if (!buscando && vista.tipo === 'albumes') {
+  if (!buscando && vista.tipo === 'duplicados') {
+    var copias = gruposVivos();
+    tit.append(encabezado('Duplicados', copias.length ? 'Las copias quedan marcadas; se deja una de cada grupo' : 'No quedan duplicados'));
+    tit.append(boton('← Volver a Fotos', function () { ir('fotos'); }));
+    copias.forEach(function (g, n) {
+      cont.append(el('h2', { textContent: 'Grupo ' + (n + 1) + ' · ' + g.length + ' iguales' }), el('div', { className: 'fila' }, g.map(celda)));
+    });
+  } else if (!buscando && vista.tipo === 'albumes') {
     tit.append(encabezado('Álbumes', cuantas(datos.albumes.length, 'álbum', 'álbumes')));
     tit.append(boton('+ Crear álbum', function () {
       formularioAlbum().then(function (a) { if (a) accion(servidor('crearAlbum', a.nombre, [], a.alcance, a.nombres)); });
@@ -436,6 +447,7 @@ function pintar() {
       });
     }));
     var fotos = visibles(), grupo, dia;
+    if (vista.tipo === 'fotos' && !buscando && fotos.length > 1) tit.append(boton('Buscar duplicados', buscarDuplicados));
     if (fotos.length) tit.append(boton('Seleccionar todo', seleccionarTodo));
     fotos.forEach(function (f) {
       if (diaDe(f) !== dia) {
@@ -606,8 +618,8 @@ async function descargar(ids) {
 /* ---------- visor ---------- */
 var lista = [], pos = 0;
 function abrir(id) { lista = visibles().map(function (f) { return f.id; }); pos = lista.indexOf(id); $('visor').hidden = false; mostrar(); }
-// Zoom: cada toque avanza 100% → 150% → 200% → 100%. Ampliada, se arrastra para recorrerla
-var ZOOM = [1, 1.5, 2], nivel = 0, dx = 0, dy = 0, desde = null, movida = false;
+// Zoom: cada toque avanza 100% → 200% → 300% → 100%. Ampliada, se arrastra para recorrerla
+var ZOOM = [1, 2, 3], nivel = 0, dx = 0, dy = 0, desde = null, movida = false;
 function ampliar() {
   var i = $('grande'), z = ZOOM[nivel];
   // no dejar que se arrastre más allá de los bordes
@@ -697,6 +709,112 @@ document.addEventListener('keydown', function (e) {
   if (e.key === 'ArrowRight') mover(1);
   if (e.key === 'Escape') cerrar();
 });
+
+/* ---------- duplicados ---------- */
+// Huella visual: dibujo en grises de 16x16 más color por zonas. Reconoce la misma foto aunque cambie el tamaño o la compresión
+var huellas = {}, grupos = [];
+function huellaDe(url) {
+  return new Promise(function (ok) {
+    if (!url) return ok(null);
+    var i = new Image();
+    i.onload = function () {
+      var puntos = function (an, al) {
+        var c = el('canvas', { width: an, height: al }), x = c.getContext('2d');
+        x.drawImage(i, 0, 0, an, al);
+        return x.getImageData(0, 0, an, al).data;
+      };
+      var g = puntos(17, 16), bits = [], color = [];
+      var gris = function (n) { return g[n * 4] * 0.3 + g[n * 4 + 1] * 0.59 + g[n * 4 + 2] * 0.11; };
+      for (var y = 0; y < 16; y++) for (var x = 0; x < 16; x++) bits.push(gris(y * 17 + x) > gris(y * 17 + x + 1) + 2);
+      puntos(4, 4).forEach(function (v, n) { if (n % 4 < 3) color.push(v); });
+      ok({ bits: bits, color: color, prop: i.width / i.height });
+    };
+    i.onerror = function () { ok(null); };
+    i.src = url;
+  });
+}
+function parecidas(a, b) {
+  if (!a || !b || Math.abs(Math.log(a.prop / b.prop)) > 0.03) return false;
+  var distintos = a.bits.filter(function (v, n) { return v !== b.bits[n]; }).length;
+  var tono = a.color.reduce(function (s, v, n) { return s + Math.abs(v - b.color[n]); }, 0) / a.color.length;
+  return distintos <= 12 && tono <= 8;
+}
+// a y b: {id, nombre, fecha, video}
+function esCopia(a, b) {
+  if (!!a.video !== !!b.video) return false;
+  var mismoNombre = a.nombre === b.nombre;
+  if (huellas[a.id] && huellas[b.id]) return parecidas(huellas[a.id], huellas[b.id]) && (!a.video || mismoNombre);
+  return mismoNombre && a.fecha.slice(0, 19) === b.fecha.slice(0, 19); // sin miniatura (p. ej. HEIC)
+}
+function activas_() { return datos.fotos.filter(function (f) { return !f.papelera && !f.eliminada; }); }
+// Trae las miniaturas que falten (quedan guardadas en el equipo) y calcula sus huellas
+async function indexar(fotos, texto) {
+  var faltan = fotos.filter(function (f) { return !huellas[f.id]; }).map(function (f) { return f.id; });
+  var total = faltan.length, hechas = 0;
+  var tanda = async function () {
+    while (faltan.length) {
+      var ids = faltan.splice(0, 12);
+      var guardadas = await Promise.all(ids.map(function (id) { return minis[id] || leerLocal('m:' + id); }));
+      var pedir = ids.filter(function (id, n) { if (guardadas[n]) minis[id] = guardadas[n]; return !guardadas[n]; });
+      if (pedir.length) {
+        var r = await servidor('miniaturas', pedir);
+        Object.keys(r).forEach(function (id) { if (r[id]) { minis[id] = r[id]; guardarLocal('m:' + id, r[id]); } });
+      }
+      for (var id of ids) huellas[id] = await huellaDe(minis[id]);
+      hechas += ids.length;
+      avisar(texto + ' ' + hechas + ' de ' + total + '…', true);
+    }
+  };
+  if (total) await Promise.all([tanda(), tanda(), tanda()]);
+}
+async function buscarDuplicados() {
+  try {
+    avisar('Buscando duplicados…', true);
+    var fotos = activas_();
+    await indexar(fotos, 'Revisando');
+    var hallados = [];
+    fotos.forEach(function (f) {
+      var g = hallados.find(function (x) { return esCopia(x[0], f); });
+      if (g) g.push(f); else hallados.push([f]);
+    });
+    var enAlbumes = function (f) { return datos.albumes.filter(function (a) { return a.fotos.includes(f.id); }).length; };
+    // Se conserva la que está en más álbumes; luego la de mayor tamaño y la más antigua
+    hallados = hallados.filter(function (g) { return g.length > 1; });
+    hallados.forEach(function (g) {
+      g.sort(function (a, b) { return enAlbumes(b) - enAlbumes(a) || b.ancho * b.alto - a.ancho * a.alto || a.fecha.localeCompare(b.fecha); });
+    });
+    if (!hallados.length) return avisar('No se encontraron duplicados');
+    grupos = hallados.map(function (g) { return g.map(function (f) { return f.id; }); });
+    ir('duplicados');
+    hallados.forEach(function (g) { g.slice(1).forEach(function (f) { if (f.mia) seleccion.add(f.id); }); });
+    marcarCeldas();
+    avisar('Listo');
+  } catch (e) { fallo(e); }
+}
+function gruposVivos() {
+  return grupos.map(function (g) {
+    return g.map(foto).filter(function (f) { return f && !f.papelera && !f.eliminada; });
+  }).filter(function (g) { return g.length > 1; });
+}
+// Aviso al subir: muestra la versión ya guardada. Devuelve {subir, todas}
+function preguntarDuplicado(d, previa, quedan) {
+  return new Promise(function (ok) {
+    var figura = function (url, titulo, detalle) {
+      return el('figure', {}, [el('img', { src: url || LOGO, alt: titulo }), el('b', { textContent: titulo }), el('small', { textContent: detalle })]);
+    };
+    var caja = figura(minis[previa.id], 'Ya está en la app',
+      previa.nombre + ' · ' + diaDe(previa) + ' · subida por ' + previa.subio);
+    if (previa.giro && minis[previa.id]) girada(minis[previa.id], previa.giro).then(function (u) { caja.querySelector('img').src = u; });
+    var todas = el('input', { type: 'checkbox' }), subir = false;
+    var d_ = dialogo([el('p', { textContent: 'Este archivo parece duplicado' }),
+      el('div', { className: 'comparar' }, [
+        figura(d.miniatura && 'data:image/jpeg;base64,' + d.miniatura, 'La que vas a subir', d.nombre), caja])]
+      .concat(quedan ? [el('div', { className: 'opciones' }, [el('label', {}, [todas, 'Hacer lo mismo con los demás duplicados'])])] : [],
+        boton('Omitir', function () { d_.close(); }, 'pri'),
+        boton('Subir de todos modos', function () { subir = true; d_.close(); })));
+    d_.addEventListener('close', function () { ok({ subir: subir, todas: todas.checked }); });
+  });
+}
 
 /* ---------- subida y análisis automático ---------- */
 var CDN_FACE = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/';
@@ -798,6 +916,11 @@ async function subirArchivos(archivos) {
     if (!album) return;
   }
   $('subir').disabled = true;
+  var existentes = [], decidido = null, omitidas = 0, subidas = [];
+  try {
+    existentes = activas_();
+    await indexar(existentes, 'Preparando revisión de duplicados');
+  } catch (e) { avisar('No se pudo revisar duplicados'); }
   for (var i = 0; i < archivos.length; i++) {
     var a = archivos[i];
     avisar('Subiendo ' + (i + 1) + ' de ' + archivos.length + '…', true);
@@ -806,11 +929,24 @@ async function subirArchivos(archivos) {
       if (a.size > mb * 1024 * 1024) throw new Error('supera ' + mb + ' MB');
       var d = await analizar(a);
       d.album = album;
+      var nueva = { id: 'nueva-' + i, nombre: d.nombre.trim().slice(0, 60), fecha: new Date(d.fecha || Date.now()).toISOString(),
+                    video: /^video\//.test(a.type), subio: datos.yo, mini: d.miniatura && 'data:image/jpeg;base64,' + d.miniatura };
+      huellas[nueva.id] = await huellaDe(nueva.mini);
+      var previa = existentes.concat(subidas).find(function (f) { return esCopia(nueva, f); });
+      if (previa) {
+        var r = decidido || await preguntarDuplicado(d, previa, archivos.length - i - 1);
+        if (r.todas) decidido = r;
+        if (!r.subir) { omitidas++; continue; }
+        avisar('Subiendo ' + (i + 1) + ' de ' + archivos.length + '…', true);
+      }
       await servidor('subirFoto', d);
+      minis[nueva.id] = nueva.mini;
+      subidas.push(nueva);
     } catch (e) { fallos.push(a.name + ' (' + e.message + ')'); }
   }
   $('subir').disabled = false;
-  avisar(fallos.length ? 'No se subieron: ' + fallos.join(', ') : 'Listo');
+  Object.keys(huellas).forEach(function (k) { if (!k.indexOf('nueva-')) { delete huellas[k]; delete minis[k]; } });
+  avisar((fallos.length ? 'No se subieron: ' + fallos.join(', ') : 'Listo') + (omitidas ? ' · ' + omitidas + ' duplicado(s) omitido(s)' : ''));
   recargar().catch(fallo);
 }
 
