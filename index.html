@@ -90,6 +90,10 @@ h2{font-size:14px;font-weight:700;margin:26px 2px 10px}
 #lienzo{flex:1;min-height:0;display:grid;grid-template:100% / 100%;place-items:center;position:relative}
 #grande,#pelicula{max-width:100%;max-height:100%;object-fit:contain}
 #lienzo [hidden]{display:none}
+#lienzo{overflow:hidden}
+#grande{cursor:zoom-in;touch-action:none;user-select:none;-webkit-user-drag:none;transition:transform .15s}
+#grande.ampliada{cursor:grab}
+#lienzo .flecha{z-index:1}
 .flecha{position:absolute;top:45%;font-size:28px;background:#0008!important;border-radius:50%!important}
 #ant{left:12px}#sig{right:12px}
 #info{padding:14px 22px;font-size:14px;line-height:1.8;max-height:30vh;overflow:auto;background:#12141c}
@@ -111,7 +115,7 @@ dialog input{width:100%;padding:12px;border:1px solid var(--l);border-radius:12p
   header>img{display:block}
   .busca{padding:0 10px}.busca svg{display:none}
   #subir{padding:11px 12px}#subir span,#salir span{display:none}
-  #salir{padding:10px 8px}
+  #salir,#actualizar{padding:10px 8px}
   main{margin-left:0;padding-left:10px;padding-right:10px}
   .foto{height:124px;border-radius:8px}
   .tarjetas{grid-template-columns:repeat(2,1fr);gap:10px}
@@ -146,6 +150,7 @@ dialog input{width:100%;padding:12px;border:1px solid var(--l);border-radius:12p
     <img data-logo alt="Logo JT">
     <label class="busca"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></svg><input id="buscar" type="search" placeholder="Busca personas, lugares, álbumes o fechas"></label>
     <button id="subir" class="pri" aria-label="Subir fotos"><svg viewBox="0 0 24 24"><path d="M12 16V5M7 10l5-5 5 5M5 19h14"/></svg><span>Subir fotos</span></button>
+    <button id="actualizar" aria-label="Actualizar" title="Actualizar"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.3 6.3M20 5v6h-6"/></svg></button>
     <button id="salir" aria-label="Salir" title="Salir"><svg viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 012 2v12a2 2 0 01-2 2h-3M10 8l-4 4 4 4M6 12h10"/></svg><span>Salir</span></button>
     <input id="archivos" type="file" accept="image/*,video/*" multiple hidden>
   </header>
@@ -601,6 +606,35 @@ async function descargar(ids) {
 /* ---------- visor ---------- */
 var lista = [], pos = 0;
 function abrir(id) { lista = visibles().map(function (f) { return f.id; }); pos = lista.indexOf(id); $('visor').hidden = false; mostrar(); }
+// Zoom: cada toque avanza 100% → 120% → 150% → 100%. Ampliada, se arrastra para recorrerla
+var ZOOM = [1, 1.2, 1.5], nivel = 0, dx = 0, dy = 0, desde = null, movida = false;
+function ampliar() {
+  var i = $('grande'), z = ZOOM[nivel];
+  // no dejar que se arrastre más allá de los bordes
+  var maxX = Math.max(0, (i.offsetWidth * z - $('lienzo').clientWidth) / 2);
+  var maxY = Math.max(0, (i.offsetHeight * z - $('lienzo').clientHeight) / 2);
+  dx = Math.max(-maxX, Math.min(maxX, dx)); dy = Math.max(-maxY, Math.min(maxY, dy));
+  i.style.transform = z === 1 ? '' : 'translate(' + dx + 'px,' + dy + 'px) scale(' + z + ')';
+  i.classList.toggle('ampliada', z !== 1);
+}
+function quitarZoom() { nivel = 0; dx = dy = 0; desde = null; ampliar(); }
+$('grande').onpointerdown = function (e) {
+  desde = { x: e.clientX, y: e.clientY, dx: dx, dy: dy }; movida = false;
+  this.setPointerCapture(e.pointerId);
+};
+$('grande').onpointermove = function (e) {
+  if (!desde) return;
+  var x = e.clientX - desde.x, y = e.clientY - desde.y;
+  if (Math.abs(x) + Math.abs(y) > 8) movida = true;
+  if (nivel && movida) { dx = desde.dx + x; dy = desde.dy + y; ampliar(); }
+};
+$('grande').onpointerup = $('grande').onpointercancel = function () { desde = null; };
+$('grande').onclick = function () {
+  if (movida) return;
+  nivel = (nivel + 1) % ZOOM.length;
+  if (!nivel) dx = dy = 0;
+  ampliar();
+};
 var urlVideo = '';
 function soltarVideo() {
   var v = $('pelicula');
@@ -614,6 +648,7 @@ function mostrar() {
   var f = foto(lista[pos]), id = f.id;
   $('grande').src = '';
   soltarVideo();
+  quitarZoom();
   $('grande').hidden = !!f.video; $('pelicula').hidden = !f.video;
   if (f.video) { if (minis[id]) $('pelicula').poster = minis[id]; }
   else girada(minis[id], f.giro).then(function (u) { if (lista[pos] === id && !$('grande').src.startsWith('data:')) $('grande').src = u; }).catch(function () {});
@@ -650,7 +685,7 @@ $('sig').onclick = function () { mover(1); };
 var x0 = null;
 $('lienzo').ontouchstart = function (e) { x0 = e.target.tagName === 'VIDEO' ? null : e.touches[0].clientX; }; // no interferir con los controles
 $('lienzo').ontouchend = function (e) {
-  if (x0 === null) return;
+  if (x0 === null || nivel) return; // ampliada, el dedo mueve la foto
   var dx = e.changedTouches[0].clientX - x0;
   if (Math.abs(dx) > 60) mover(dx > 0 ? -1 : 1);
 };
@@ -792,6 +827,8 @@ async function subirCompartidas() {
   if (archivos.length) await subirArchivos(archivos);
 }
 
+// Recarga la app completa (fotos nuevas y versión nueva); la sesión se mantiene
+$('actualizar').onclick = function () { location.reload(); };
 $('salir').onclick = function () {
   confirmar('¿Salir de la app? Para volver tendrás que ingresar tu código.').then(async function (si) {
     if (!si) return;
