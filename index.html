@@ -606,8 +606,8 @@ async function descargar(ids) {
 /* ---------- visor ---------- */
 var lista = [], pos = 0;
 function abrir(id) { lista = visibles().map(function (f) { return f.id; }); pos = lista.indexOf(id); $('visor').hidden = false; mostrar(); }
-// Zoom: cada toque avanza 100% → 120% → 150% → 100%. Ampliada, se arrastra para recorrerla
-var ZOOM = [1, 1.2, 1.5], nivel = 0, dx = 0, dy = 0, desde = null, movida = false;
+// Zoom: cada toque avanza 100% → 150% → 200% → 100%. Ampliada, se arrastra para recorrerla
+var ZOOM = [1, 1.5, 2], nivel = 0, dx = 0, dy = 0, desde = null, movida = false;
 function ampliar() {
   var i = $('grande'), z = ZOOM[nivel];
   // no dejar que se arrastre más allá de los bordes
