@@ -229,6 +229,7 @@ function recargar() {
     datos = r;
     guardarLocal('lista', { codigo: codigo, datos: r });
     if (!igual) pintar();
+    setTimeout(preparar, 3000);
   });
 }
 function accion(promesa) { return promesa.then(function () { seleccion.clear(); return recargar(); }).catch(fallo); }
@@ -515,7 +516,7 @@ function pintarBarra() {
       if (!si) return;
       avisar('Eliminando…', true);
       accion(servidor('borrarDefinitivo', ids).then(function () {
-        ids.forEach(function (i) { delete minis[i]; borrarLocal('m:' + i); });
+        ids.forEach(function (i) { delete minis[i]; delete huellas[i]; borrarLocal('m:' + i); borrarLocal('h:' + i); });
         avisar('Eliminadas. Para liberar espacio, vacía la papelera de Drive.');
       }));
     });
@@ -803,8 +804,38 @@ function esCopia(a, b) {
   return mismoNombre && a.fecha.slice(0, 19) === b.fecha.slice(0, 19); // sin miniatura (p. ej. HEIC)
 }
 function activas_() { return datos.fotos.filter(function (f) { return !f.papelera && !f.eliminada; }); }
+// Las huellas quedan guardadas en el equipo: cada foto se revisa una sola vez
+async function cargarHuellas(fotos) {
+  await Promise.all(fotos.map(async function (f) {
+    if (huellas[f.id]) return;
+    var h = await leerLocal('h:' + f.id);
+    if (!h && minis[f.id]) { h = await huellaDe(minis[f.id]); if (h) guardarLocal('h:' + f.id, h); }
+    if (h) huellas[f.id] = h;
+  }));
+}
+// Preparación en segundo plano: de a pocas fotos, sin avisos, y se detiene mientras se sube algo
+var preparando = false, subiendo = false;
+async function preparar() {
+  if (preparando || !datos) return;
+  preparando = true;
+  var mio = codigo;
+  var seguir = function () { return mio === codigo && datos && !subiendo && !document.hidden; };
+  try {
+    var fotos = activas_();
+    await cargarHuellas(fotos);
+    var faltan = fotos.filter(function (f) { return !huellas[f.id]; }).map(function (f) { return f.id; });
+    while (faltan.length && seguir()) {
+      await indexar(faltan.splice(0, 6).map(foto).filter(Boolean), '', 1);
+      await new Promise(function (ok) { setTimeout(ok, 500); });
+    }
+  } catch (e) {} // sin conexión: se reintenta en la próxima actualización
+  preparando = false;
+}
+document.addEventListener('visibilitychange', function () { if (!document.hidden && codigo) preparar(); });
 // Trae las miniaturas que falten (quedan guardadas en el equipo) y calcula sus huellas
-async function indexar(fotos, texto) {
+async function indexar(fotos, texto, paralelo) {
+  var mio = codigo;
+  await cargarHuellas(fotos);
   var faltan = fotos.filter(function (f) { return !huellas[f.id]; }).map(function (f) { return f.id; });
   var total = faltan.length, hechas = 0;
   var tanda = async function () {
@@ -816,12 +847,16 @@ async function indexar(fotos, texto) {
         var r = await servidor('miniaturas', pedir);
         Object.keys(r).forEach(function (id) { if (r[id]) { minis[id] = r[id]; guardarLocal('m:' + id, r[id]); } });
       }
-      for (var id of ids) huellas[id] = await huellaDe(minis[id]);
+      for (var id of ids) {
+        var h = await huellaDe(minis[id]);
+        if (mio !== codigo) return; // se cerró la sesión: no guardar nada
+        if (h) { huellas[id] = h; guardarLocal('h:' + id, h); }
+      }
       hechas += ids.length;
-      avisar(texto + ' ' + hechas + ' de ' + total + '…', true);
+      if (texto) avisar(texto + ' ' + hechas + ' de ' + total + '…', true);
     }
   };
-  if (total) await Promise.all([tanda(), tanda(), tanda()]);
+  if (total) await Promise.all(paralelo === 1 ? [tanda()] : [tanda(), tanda(), tanda()]);
 }
 async function buscarDuplicados() {
   try {
@@ -1008,11 +1043,12 @@ async function subirArchivos(archivos) {
     if (!album) return;
   }
   $('subir').disabled = true;
+  subiendo = true;
   var existentes = [], decidido = null, omitidas = 0, subidas = [];
   try {
     existentes = activas_();
-    await indexar(existentes, 'Preparando revisión de duplicados');
-  } catch (e) { avisar('No se pudo revisar duplicados'); }
+    await cargarHuellas(existentes); // solo lo ya preparado en este equipo: no descarga nada
+  } catch (e) {}
   for (var i = 0; i < archivos.length; i++) {
     var a = archivos[i];
     avisar('Subiendo ' + (i + 1) + ' de ' + archivos.length + '…', true);
@@ -1037,6 +1073,7 @@ async function subirArchivos(archivos) {
     } catch (e) { fallos.push(a.name + ' (' + e.message + ')'); }
   }
   $('subir').disabled = false;
+  subiendo = false;
   Object.keys(huellas).forEach(function (k) { if (!k.indexOf('nueva-')) { delete huellas[k]; delete minis[k]; } });
   avisar((fallos.length ? 'No se subieron: ' + fallos.join(', ') : 'Listo') + (omitidas ? ' · ' + omitidas + ' duplicado(s) omitido(s)' : ''));
   recargar().catch(fallo);
@@ -1062,7 +1099,7 @@ $('salir').onclick = function () {
     if (!si) return;
     codigo = ''; guardar('codigo', '');
     await borrarLocal(); // no queda ninguna copia de las fotos en este equipo
-    datos = null; minis = {}; cola.clear(); seleccion.clear(); vista = { tipo: 'fotos' };
+    datos = null; minis = {}; huellas = {}; cola.clear(); seleccion.clear(); vista = { tipo: 'fotos' };
     $('contenido').replaceChildren(); $('titulo').replaceChildren(); $('buscar').value = '';
     $('barra').hidden = true; document.body.classList.remove('eligiendo');
     $('codigo').value = ''; $('error').textContent = '';
@@ -1089,7 +1126,7 @@ $('entrar').onclick = async function () {
       if ($('app').hidden) $('error').textContent = e.message; else avisar('Sin conexión: se muestra lo guardado');
       return;
     }
-    borrarLocal(); minis = {}; datos = null; // acceso revocado: se borra la copia
+    borrarLocal(); minis = {}; huellas = {}; datos = null; // acceso revocado: se borra la copia
     $('app').hidden = true; $('entrada').hidden = false; $('error').textContent = e.message;
   });
 };
