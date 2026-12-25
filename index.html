@@ -507,7 +507,8 @@ function pintarBarra() {
   barra.hidden = !n; document.body.classList.toggle('eligiendo', !!n);
   if (!n) return;
   var ids = [...seleccion];
-  var cosas = [boton('✕', function () { seleccion.clear(); pintar(); }), el('span', { textContent: n + ' seleccionadas' }), boton('Seleccionar todo', seleccionarTodo)];
+  var cosas = [boton('✕', function () { seleccion.clear(); pintar(); }), el('span', { textContent: n + ' seleccionadas' }), boton('Deseleccionar todo', function () { seleccion.clear(); marcarCeldas(); }),
+    boton('Seleccionar todo', seleccionarTodo)];
   var mias = ids.filter(function (i) { var f = foto(i); return f && f.mia; });
   var ajenas = ids.length - mias.length;
   var avisarAjenas = function () { if (ajenas) avisar(ajenas + ' no se tocaron: las subió otra persona'); };
