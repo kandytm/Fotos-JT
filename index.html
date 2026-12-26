@@ -422,6 +422,7 @@ function pintar() {
     if (!datos.albumes.length) cont.append(vacio('Aún no hay álbumes', 'Crea el primero con el botón "Crear álbum".'));
   } else if (!buscando && vista.tipo === 'explorar') {
     tit.append(encabezado('Explorar', 'Personas, lugares y quién subió cada foto'));
+    if (datos.admin && datos.rostros) tit.append(boton('Analizar rostros', analizarAntiguas));
     seccion(cont, 'Personas', datos.personas.map(function (p) {
       var fs = con(function (f) { return f.personas.includes(p.id); });
       return fs.length ? tarjeta(p.nombre || 'Sin nombre', fs, function () { ir('persona', p.id); }, true) : null;
@@ -928,6 +929,46 @@ function prepararRostros() {
   return listoRostros;
 }
 
+async function detectarRostros(img) {
+  await prepararRostros();
+  var caras = await faceapi.detectAllFaces(lienzo(img, 1280), new faceapi.SsdMobilenetv1Options({ minConfidence: 0.6 }))
+    .withFaceLandmarks().withFaceDescriptors();
+  return caras.map(function (c) { return Array.from(c.descriptor, function (v) { return +v.toFixed(4); }); });
+}
+// Analiza las fotos ya subidas, una por una. Lo ya revisado no se repite: se puede interrumpir y seguir después
+var analizando = false;
+async function analizarAntiguas() {
+  if (analizando) return;
+  var fotos = activas_().filter(function (f) { return !f.video && f.porRevisar; });
+  if (!fotos.length) return avisar('Todas las fotos ya están analizadas');
+  if (!await confirmar('¿Buscar rostros en ' + fotos.length + ' foto(s)? Se descargará cada una: conviene un computador con wifi.')) return;
+  analizando = true;
+  var mio = codigo, listas = 0, fallidas = 0;
+  try {
+    await prepararRostros();
+    for (var n = 0; n < fotos.length && mio === codigo; n++) {
+      var f = fotos[n];
+      avisar('Analizando ' + (n + 1) + ' de ' + fotos.length + '…', true);
+      try {
+        var blob = await (await fetch(await servidor('verFoto', f.id))).blob();
+        var archivo = new File([blob], f.nombre, { type: blob.type });
+        if (esHeic(archivo)) archivo = await aJpg(archivo);
+        var img = await abrirImagen(archivo);
+        if (!img) throw new Error('no se pudo abrir');
+        if (f.giro) img = await abrirImagen(await (await fetch(await girada(lienzo(img, 1280).toDataURL('image/jpeg', 0.92), f.giro))).blob());
+        var rostros = await detectarRostros(img);
+        if (mio !== codigo) break;
+        await servidor('analizarRostros', f.id, rostros);
+        listas++;
+      } catch (e) {
+        if (/Operación no válida|apagado|administrador/.test(e.message)) throw e.message === 'Operación no válida' ? new Error('Falta actualizar Codigo.gs y publicar una Nueva versión') : e;
+        fallidas++;
+      }
+    }
+    if (mio === codigo) { await recargar(); pintar(); avisar(listas + ' foto(s) analizada(s)' + (fallidas ? ' · ' + fallidas + ' no se pudieron revisar' : '')); }
+  } catch (e) { fallo(e); }
+  analizando = false;
+}
 function lienzo(img, max) {
   var e = Math.min(1, max / Math.max(img.width, img.height));
   var c = el('canvas', { width: Math.round(img.width * e) || 1, height: Math.round(img.height * e) || 1 });
@@ -1145,10 +1186,7 @@ async function analizar(original) {
   d.miniatura = lienzo(img, 400).toDataURL('image/jpeg', 0.7).split(',')[1];
   if (datos.rostros) {
     try {
-      await prepararRostros();
-      var caras = await faceapi.detectAllFaces(lienzo(img, 1280), new faceapi.SsdMobilenetv1Options({ minConfidence: 0.6 }))
-        .withFaceLandmarks().withFaceDescriptors();
-      d.rostros = caras.map(function (c) { return Array.from(c.descriptor, function (v) { return +v.toFixed(4); }); });
+      d.rostros = await detectarRostros(img);
     } catch (e) { avisar('No se pudieron analizar los rostros'); }
   }
   return d;
