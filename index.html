@@ -314,12 +314,12 @@ function pedirMinis() {
 }
 async function traerMinis(ids) {
   try {
-    var guardadas = await Promise.all(ids.map(function (id) { return leerLocal('m:' + id); }));
+    var guardadas = await Promise.all(ids.map(function (id) { return miniLocal(id); }));
     var faltan = ids.filter(function (id, n) { if (guardadas[n]) minis[id] = guardadas[n]; return !guardadas[n]; });
     mostrarMinis();
     if (faltan.length) {
       var r = await servidor('miniaturas', faltan);
-      Object.keys(r).forEach(function (id) { if (r[id]) { minis[id] = r[id]; guardarLocal('m:' + id, r[id]); } });
+      Object.keys(r).forEach(function (id) { if (r[id]) { minis[id] = r[id]; guardarMini(id, r[id]); } });
       mostrarMinis();
     }
   } catch (e) { fallo(e); }
@@ -747,6 +747,7 @@ function mostrar() {
     servidor('verFoto', id).then(function (url) { return fetch(url); }).then(function (r) { return r.blob(); }).then(function (b) {
       if (lista[pos] !== id || $('visor').hidden || urlVideo) return;
       urlVideo = URL.createObjectURL(b); $('pelicula').src = urlVideo; avisar('Listo');
+      repararMiniatura(f, b);
     }).catch(fallo);
   } else servidor('verFoto', id).then(function (url) { return girada(url, f.giro); }).then(function (url) { if (lista[pos] === id) $('grande').src = url; }).catch(fallo);
 }
@@ -842,11 +843,11 @@ async function indexar(fotos, texto, paralelo) {
   var tanda = async function () {
     while (faltan.length) {
       var ids = faltan.splice(0, 12);
-      var guardadas = await Promise.all(ids.map(function (id) { return minis[id] || leerLocal('m:' + id); }));
+      var guardadas = await Promise.all(ids.map(function (id) { return minis[id] || miniLocal(id); }));
       var pedir = ids.filter(function (id, n) { if (guardadas[n]) minis[id] = guardadas[n]; return !guardadas[n]; });
       if (pedir.length) {
         var r = await servidor('miniaturas', pedir);
-        Object.keys(r).forEach(function (id) { if (r[id]) { minis[id] = r[id]; guardarLocal('m:' + id, r[id]); } });
+        Object.keys(r).forEach(function (id) { if (r[id]) { minis[id] = r[id]; guardarMini(id, r[id]); } });
       }
       for (var id of ids) {
         var h = await huellaDe(minis[id]);
@@ -940,30 +941,77 @@ function abrirImagen(archivo) {
     i.src = url;
   });
 }
-// Miniatura a partir de un cuadro del video; si el navegador no puede leerlo, una genérica
-function cuadroVideo(archivo) {
-  return new Promise(function (ok) {
-    var url = URL.createObjectURL(archivo), v = el('video', { muted: true, playsInline: true, preload: 'auto' }), hecho = false;
-    var fin = function (leido) {
-      if (hecho) return; hecho = true;
-      var an = leido && v.videoWidth || 640, al = leido && v.videoHeight || 480, c;
-      if (leido && v.videoWidth) { v.width = an; v.height = al; c = lienzo(v, 400); }
-      else {
-        c = el('canvas', { width: 400, height: 300 });
-        var x = c.getContext('2d'); x.fillStyle = '#2b2f3a'; x.fillRect(0, 0, 400, 300);
-        x.fillStyle = '#fff'; x.font = '64px sans-serif'; x.textAlign = 'center'; x.fillText('▶', 200, 172);
-        an = 400; al = 300;
-      }
-      v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url);
-      ok({ ancho: an, alto: al, miniatura: c.toDataURL('image/jpeg', 0.7).split(',')[1] });
-    };
-    v.onloadeddata = function () { v.currentTime = Math.min(1, (v.duration || 0) / 2); };
-    v.onseeked = function () { fin(true); };
-    v.onerror = function () { fin(false); };
-    setTimeout(fin, 8000, false);
+// Miniatura de un video: prueba tres momentos y se queda con el cuadro con más detalle (evita los negros).
+// Si este equipo no puede leer el video, queda vacía y se usa la que genera Drive.
+function medir(origen) {
+  var c = el('canvas', { width: 16, height: 16 }), x = c.getContext('2d');
+  x.drawImage(origen, 0, 0, 16, 16);
+  var d = x.getImageData(0, 0, 16, 16).data, v = [];
+  for (var n = 0; n < d.length; n += 4) v.push(d[n] * 0.3 + d[n + 1] * 0.59 + d[n + 2] * 0.11);
+  var media = v.reduce(function (s, a) { return s + a; }, 0) / v.length;
+  return { media: media, oscuros: v.filter(function (a) { return a < 60; }).length / v.length,
+           detalle: Math.sqrt(v.reduce(function (s, a) { return s + (a - media) * (a - media); }, 0) / v.length) };
+}
+async function cuadroVideo(archivo) {
+  var url = URL.createObjectURL(archivo), v = el('video', { muted: true, playsInline: true, preload: 'auto' });
+  v.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px'; // iPhone solo entrega cuadros si está en la página
+  document.body.append(v);
+  var esperar = function (evento, ms) {
+    return new Promise(function (ok) {
+      var t = setTimeout(ok, ms, false);
+      v.addEventListener(evento, function () { clearTimeout(t); ok(true); }, { once: true });
+    });
+  };
+  var res = { ancho: 400, alto: 300, miniatura: '' }, mejor = -1;
+  try {
+    var listo = esperar('loadeddata', 8000);
     v.src = url; v.load();
+    var juego = v.play(); // en iPhone hay que reproducir un instante para que cargue la imagen
+    if (juego) juego.then(function () { v.pause(); }, function () {});
+    await listo;
+    if (v.videoWidth) {
+      v.pause();
+      v.width = v.videoWidth; v.height = v.videoHeight;
+      res.ancho = v.videoWidth; res.alto = v.videoHeight;
+      var largo = isFinite(v.duration) && v.duration ? v.duration : 2;
+      for (var parte of [0.1, 0.4, 0.7]) {
+        var salto = esperar('seeked', 4000);
+        v.currentTime = largo * parte;
+        await salto;
+        await new Promise(function (ok) { setTimeout(ok, 200); });
+        var c = lienzo(v, 400), m = medir(c);
+        if (m.detalle > mejor && !(m.media < 12 && m.detalle < 4)) { mejor = m.detalle; res.miniatura = c.toDataURL('image/jpeg', 0.75).split(',')[1]; }
+      }
+    }
+  } catch (e) {} finally { v.removeAttribute('src'); v.load(); v.remove(); URL.revokeObjectURL(url); }
+  return res;
+}
+// Videos ya subidos con la miniatura en negro: se corrige al abrirlos (quien lo subió o el administrador)
+var reparados = new Set();
+function esOscura(url) {
+  return new Promise(function (ok) {
+    if (!url) return ok(true);
+    var i = new Image();
+    i.onload = function () { ok(medir(i).oscuros > 0.92); };
+    i.onerror = function () { ok(true); };
+    i.src = url;
   });
 }
+async function repararMiniatura(f, blob) {
+  if (!f.mia || reparados.has(f.id)) return;
+  reparados.add(f.id);
+  try {
+    if (!await esOscura(minis[f.id])) return;
+    var r = await cuadroVideo(blob);
+    await servidor('guardarMiniatura', f.id, r.miniatura);
+    if (r.miniatura) minis[f.id] = 'data:image/jpeg;base64,' + r.miniatura; else delete minis[f.id];
+    delete huellas[f.id]; borrarLocal('h:' + f.id);
+    if ($('visor').hidden) pintar();
+  } catch (e) {}
+}
+// Las miniaturas de video pueden cambiar, por eso no se guardan en el equipo
+function miniLocal(id) { var f = foto(id); return f && f.video ? null : leerLocal('m:' + id); }
+function guardarMini(id, url) { var f = foto(id); if (!(f && f.video)) guardarLocal('m:' + id, url); }
 function base64(archivo) {
   return new Promise(function (ok, mal) {
     var r = new FileReader();
