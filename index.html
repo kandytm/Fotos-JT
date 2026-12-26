@@ -455,6 +455,7 @@ function pintar() {
     }));
     var fotos = visibles(), grupo, dia;
     if (vista.tipo === 'fotos' && !buscando && fotos.length > 1) tit.append(boton('Buscar duplicados', buscarDuplicados));
+    if (vista.tipo === 'fotos' && !buscando && datos.admin && fotos.some(function (f) { return f.video; })) tit.append(boton('Reparar videos', repararVideos));
     if (fotos.length) tit.append(boton('Seleccionar todo', seleccionarTodo));
     fotos.forEach(function (f) {
       if (diaDe(f) !== dia) {
@@ -747,7 +748,7 @@ function mostrar() {
     servidor('verFoto', id).then(function (url) { return fetch(url); }).then(function (r) { return r.blob(); }).then(function (b) {
       if (lista[pos] !== id || $('visor').hidden || urlVideo) return;
       urlVideo = URL.createObjectURL(b); $('pelicula').src = urlVideo; avisar('Listo');
-      repararMiniatura(f, b);
+      repararMiniatura(f);
     }).catch(fallo);
   } else servidor('verFoto', id).then(function (url) { return girada(url, f.giro); }).then(function (url) { if (lista[pos] === id) $('grande').src = url; }).catch(fallo);
 }
@@ -954,7 +955,7 @@ function medir(origen) {
 }
 async function cuadroVideo(archivo) {
   var url = URL.createObjectURL(archivo), v = el('video', { muted: true, playsInline: true, preload: 'auto' });
-  v.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px'; // iPhone solo entrega cuadros si está en la página
+  v.style.cssText = 'position:fixed;right:0;bottom:0;width:2px;opacity:.01;pointer-events:none'; // hay teléfonos que no decodifican un video oculto
   document.body.append(v);
   var esperar = function (evento, ms) {
     return new Promise(function (ok) {
@@ -997,17 +998,89 @@ function esOscura(url) {
     i.src = url;
   });
 }
-async function repararMiniatura(f, blob) {
+// Toma la miniatura del video que se está viendo en pantalla: es lo más fiable en teléfonos
+function repararMiniatura(f) {
+  var v = $('pelicula');
+  v.ontimeupdate = null;
   if (!f.mia || reparados.has(f.id)) return;
-  reparados.add(f.id);
+  var ocupado = false;
+  v.ontimeupdate = async function () {
+    if (ocupado || lista[pos] !== f.id || !v.videoWidth || v.currentTime < Math.min(1, (v.duration || 2) / 3)) return;
+    ocupado = true;
+    try {
+      if (!await esOscura(minis[f.id])) { v.ontimeupdate = null; return; }
+      var e = Math.min(1, 400 / Math.max(v.videoWidth, v.videoHeight));
+      var c = el('canvas', { width: Math.round(v.videoWidth * e), height: Math.round(v.videoHeight * e) });
+      c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+      if (medir(c).oscuros > 0.92) { ocupado = false; return; } // cuadro negro: espera el siguiente
+      v.ontimeupdate = null;
+      reparados.add(f.id);
+      var url = c.toDataURL('image/jpeg', 0.75);
+      await servidor('guardarMiniatura', f.id, url.split(',')[1]);
+      minis[f.id] = url;
+      delete huellas[f.id]; borrarLocal('h:' + f.id);
+      avisar('Miniatura actualizada');
+      if ($('visor').hidden) pintar();
+    } catch (x) { v.ontimeupdate = null; avisar('No se pudo guardar la miniatura: ' + x.message); }
+  };
+}
+// Segundo intento: reproducir el video en silencio y tomar el primer cuadro que no sea negro
+function cuadroReproduciendo(archivo) {
+  return new Promise(function (ok) {
+    var url = URL.createObjectURL(archivo), v = el('video', { muted: true, playsInline: true }), hecho = false, t;
+    v.style.cssText = 'position:fixed;right:0;bottom:0;width:2px;opacity:.01;pointer-events:none';
+    var fin = function (mini) {
+      if (hecho) return; hecho = true; clearTimeout(t);
+      v.pause(); v.removeAttribute('src'); v.load(); v.remove(); URL.revokeObjectURL(url); ok(mini);
+    };
+    v.ontimeupdate = function () {
+      if (!v.videoWidth) return;
+      var e = Math.min(1, 400 / Math.max(v.videoWidth, v.videoHeight));
+      var c = el('canvas', { width: Math.round(v.videoWidth * e), height: Math.round(v.videoHeight * e) });
+      c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+      if (medir(c).oscuros <= 0.92) fin(c.toDataURL('image/jpeg', 0.75).split(',')[1]);
+    };
+    v.onended = v.onerror = function () { fin(''); };
+    t = setTimeout(fin, 15000, '');
+    document.body.append(v); v.src = url; v.playbackRate = 2;
+    var juego = v.play();
+    if (juego) juego.catch(function () { fin(''); });
+  });
+}
+// Recorre los videos con miniatura negra y la reemplaza, sin tener que abrirlos (administrador)
+var reparando = false;
+async function repararVideos() {
+  if (reparando) return;
+  reparando = true;
+  var mio = codigo, listos = 0, sinImagen = 0;
   try {
-    if (!await esOscura(minis[f.id])) return;
-    var r = await cuadroVideo(blob);
-    await servidor('guardarMiniatura', f.id, r.miniatura);
-    if (r.miniatura) minis[f.id] = 'data:image/jpeg;base64,' + r.miniatura; else delete minis[f.id];
-    delete huellas[f.id]; borrarLocal('h:' + f.id);
-    if ($('visor').hidden) pintar();
-  } catch (e) {}
+    var videos = activas_().filter(function (f) { return f.video; });
+    for (var n = 0; n < videos.length && mio === codigo; n++) {
+      var f = videos[n];
+      avisar('Revisando video ' + (n + 1) + ' de ' + videos.length + '…', true);
+      try {
+        if (!minis[f.id]) minis[f.id] = (await servidor('miniaturas', [f.id]))[f.id];
+        if (!await esOscura(minis[f.id])) continue;
+        var blob = await (await fetch(await servidor('verFoto', f.id))).blob();
+        var mini = (await cuadroVideo(blob)).miniatura;
+        if (!mini || await esOscura('data:image/jpeg;base64,' + mini)) mini = await cuadroReproduciendo(blob);
+        if (mio !== codigo) break;
+        await servidor('guardarMiniatura', f.id, mini); // vacía: se usa la imagen que genera Drive, si la hay
+        if (mini) minis[f.id] = 'data:image/jpeg;base64,' + mini;
+        else minis[f.id] = (await servidor('miniaturas', [f.id]))[f.id];
+        delete huellas[f.id]; borrarLocal('h:' + f.id);
+        if (await esOscura(minis[f.id])) sinImagen++; else listos++;
+      } catch (e) {
+        if (/Operación no válida|not a function/i.test(e.message)) throw new Error('Falta actualizar Codigo.gs y publicar una Nueva versión');
+        sinImagen++;
+      }
+    }
+    if (mio === codigo) {
+      pintar();
+      avisar(listos + ' miniatura(s) reparada(s)' + (sinImagen ? ' · ' + sinImagen + ' sin imagen en este equipo' : ''));
+    }
+  } catch (e) { fallo(e); }
+  reparando = false;
 }
 // Las miniaturas de video pueden cambiar, por eso no se guardan en el equipo
 function miniLocal(id) { var f = foto(id); return f && f.video ? null : leerLocal('m:' + id); }
