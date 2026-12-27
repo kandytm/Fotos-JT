@@ -931,7 +931,7 @@ function prepararRostros() {
 
 async function detectarRostros(img) {
   await prepararRostros();
-  var caras = await faceapi.detectAllFaces(lienzo(img, 1280), new faceapi.SsdMobilenetv1Options({ minConfidence: 0.6 }))
+  var caras = await faceapi.detectAllFaces(lienzo(img, 1280), new faceapi.SsdMobilenetv1Options({ minConfidence: 0.45 }))
     .withFaceLandmarks().withFaceDescriptors();
   return caras.map(function (c) { return Array.from(c.descriptor, function (v) { return +v.toFixed(4); }); });
 }
@@ -940,10 +940,10 @@ var analizando = false;
 async function analizarAntiguas() {
   if (analizando) return;
   var fotos = activas_().filter(function (f) { return !f.video && f.porRevisar; });
-  if (!fotos.length) return avisar('Todas las fotos ya están analizadas');
+  if (!fotos.length) return avisar('No quedan fotos por analizar');
   if (!await confirmar('¿Buscar rostros en ' + fotos.length + ' foto(s)? Se descargará cada una: conviene un computador con wifi.')) return;
   analizando = true;
-  var mio = codigo, listas = 0, fallidas = 0;
+  var mio = codigo, listas = 0, fallidas = 0, halladas = 0, motivo = '';
   try {
     await prepararRostros();
     for (var n = 0; n < fotos.length && mio === codigo; n++) {
@@ -959,13 +959,13 @@ async function analizarAntiguas() {
         var rostros = await detectarRostros(img);
         if (mio !== codigo) break;
         await servidor('analizarRostros', f.id, rostros);
-        listas++;
+        listas++; halladas += rostros.length;
       } catch (e) {
         if (/Operación no válida|apagado|administrador/.test(e.message)) throw e.message === 'Operación no válida' ? new Error('Falta actualizar Codigo.gs y publicar una Nueva versión') : e;
-        fallidas++;
+        fallidas++; motivo = motivo || e.message;
       }
     }
-    if (mio === codigo) { await recargar(); pintar(); avisar(listas + ' foto(s) analizada(s)' + (fallidas ? ' · ' + fallidas + ' no se pudieron revisar' : '')); }
+    if (mio === codigo) { await recargar(); pintar(); avisar(listas + ' foto(s) analizada(s) · ' + halladas + ' rostro(s) encontrado(s)' + (fallidas ? ' · ' + fallidas + ' no se pudieron revisar: ' + motivo : ''), true); }
   } catch (e) { fallo(e); }
   analizando = false;
 }
