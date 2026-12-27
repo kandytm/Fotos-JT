@@ -504,6 +504,26 @@ function seleccionarTramo(desde, hasta) {
   ids.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(function (i) { seleccion.add(i); });
 }
 function seleccionarTodo() { visibles().forEach(function (f) { seleccion.add(f.id); }); marcarCeldas(); }
+// De a pocas: un pedido con muchas fotos puede tardar demasiado y cortarse
+var borrando = false;
+async function borrarPorTandas(ids) {
+  if (borrando) return;
+  borrando = true;
+  var listas = 0;
+  try {
+    while (listas < ids.length) {
+      avisar('Eliminando ' + listas + ' de ' + ids.length + '… no cierres la app', true);
+      var tanda = ids.slice(listas, listas + 10);
+      await servidor('borrarDefinitivo', tanda);
+      tanda.forEach(function (i) { delete minis[i]; delete huellas[i]; borrarLocal('m:' + i); borrarLocal('h:' + i); });
+      listas += tanda.length;
+    }
+    avisar('Eliminadas ' + listas + '. Para liberar espacio, vacía la papelera de Drive.', true);
+  } catch (e) {
+    seleccion.clear(); await recargar().catch(function () {});
+    throw new Error('Se eliminaron ' + listas + ' de ' + ids.length + '. Vuelve a intentar con las restantes. (' + e.message + ')');
+  } finally { borrando = false; }
+}
 function pintarBarra() {
   var n = seleccion.size, barra = $('barra');
   barra.hidden = !n; document.body.classList.toggle('eligiendo', !!n);
@@ -517,11 +537,7 @@ function pintarBarra() {
   var borrar = boton('Eliminar definitivamente', function () {
     confirmar('¿Eliminar definitivamente ' + ids.length + ' foto(s)? Saldrán de todos los álbumes y pasarán a la papelera de Drive.').then(function (si) {
       if (!si) return;
-      avisar('Eliminando…', true);
-      accion(servidor('borrarDefinitivo', ids).then(function () {
-        ids.forEach(function (i) { delete minis[i]; delete huellas[i]; borrarLocal('m:' + i); borrarLocal('h:' + i); });
-        avisar('Eliminadas. Para liberar espacio, vacía la papelera de Drive.');
-      }));
+      accion(borrarPorTandas(ids));
     });
   }, 'peligro');
   if (vista.tipo === 'papelera') {
